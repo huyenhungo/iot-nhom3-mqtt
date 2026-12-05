@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hệ thống IoT Nhóm 3 - MQTT</title>
+  <!-- Thư viện MQTT.js và Chart.js qua CDN -->
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: #f1f5f9; color: #1e293b; }
+    header { background: #0f172a; color: #fff; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+    header h1 { margin: 0; font-size: 18px; }
+    .badges { display: flex; gap: 8px; font-size: 13px; }
+    .badge { padding: 4px 10px; border-radius: 999px; background: #334155; }
+    .badge.ok { background: #16a34a; }
+    .badge.err { background: #dc2626; }
+
+    nav { display: flex; background: #fff; border-bottom: 1px solid #e2e8f0; padding: 0 20px; gap: 6px; }
+    nav button { border: none; background: transparent; padding: 14px 18px; cursor: pointer; font-weight: 600; color: #64748b; border-bottom: 3px solid transparent; }
+    nav button.active { color: #2563eb; border-bottom-color: #2563eb; }
+
+    main { max-width: 960px; margin: 20px auto; padding: 0 16px; }
+    .tab { display: none; }
+    .tab.active { display: block; }
+
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 16px; }
+    .card { background: #fff; padding: 20px; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+    .card.alert { border: 2px solid #dc2626; background: #fef2f2; }
+    .card h3 { margin: 0 0 10px; font-size: 14px; color: #64748b; text-transform: uppercase; }
+    .value { font-size: 36px; font-weight: 700; color: #0f172a; }
+    .sub { font-size: 13px; color: #64748b; margin-top: 6px; }
+
+    .btn { padding: 10px 18px; border: none; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 14px; }
+    .btn-on { background: #16a34a; color: #fff; }
+    .btn-off { background: #dc2626; color: #fff; }
+    .btn-primary { background: #2563eb; color: #fff; }
+    .btn-ghost { background: #e2e8f0; color: #334155; }
+
+    .log-box { max-height: 220px; overflow-y: auto; background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; font-family: monospace; font-size: 13px; line-height: 1.6; }
+    .form-group { margin-bottom: 14px; }
+    .form-group label { display: block; font-weight: 600; margin-bottom: 6px; font-size: 14px; }
+    .form-group input, .form-group select { width: 100%; max-width: 320px; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 14px; }
+    .stats-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+    .stat-pill { background: #f8fafc; border: 1px solid #e2e8f0; padding: 10px 14px; border-radius: 8px; font-size: 14px; }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>IoT Nhóm 3 — MQTT Dashboard</h1>
+  <div class="badges">
+    <span id="brokerBadge" class="badge">Broker: Đang kết nối...</span>
+    <span id="espBadge" class="badge err">ESP32: Offline</span>
+  </div>
+</header>
+
+<nav>
+  <button class="active" onclick="openTab('dashboard', this)">Dashboard</button>
+  <button onclick="openTab('settings', this)">Thiết lập</button>
+  <button onclick="openTab('stats', this)">Thống kê</button>
+</nav>
+
+<main>
+  <!-- TAB 1: DASHBOARD -->
+  <section id="dashboard" class="tab active">
+    <div class="grid">
+      <div id="tempCard" class="card">
+        <h3>Nhiệt độ</h3>
+        <div class="value"><span id="tempVal">--</span> °C</div>
+        <div id="tempWarn" class="sub">Trạng thái: Bình thường</div>
+      </div>
+
+      <div class="card">
+        <h3>Độ ẩm đất</h3>
+        <div class="value"><span id="soilVal">--</span> %</div>
+        <div id="modeNote" class="sub">Chế độ: Thủ công (MANUAL)</div>
+      </div>
+
+      <div class="card">
+        <h3>Điều khiển LED / Bơm</h3>
+        <div class="value" id="ledText" style="font-size:26px; margin-bottom:12px;">ĐANG TẮT</div>
+        <div style="display:flex; gap:8px;">
+          <button class="btn btn-on" onclick="sendLedCmd('1')">BẬT LED</button>
+          <button class="btn btn-off" onclick="sendLedCmd('0')">TẮT LED</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Nhật ký sự kiện đẩy từ Broker (Push / Broadcast Log)</h3>
+      <div id="logBox" class="log-box">Đang chờ dữ liệu thay đổi từ ESP32...</div>
+    </div>
+  </section>
+
+  <!-- TAB 2: THIẾT LẬP -->
+  <section id="settings" class="tab">
+    <div class="card">
+      <h3>Cấu hình vận hành & Ngưỡng cảnh báo</h3>
+      <div class="form-group">
+        <label for="cfgMode">Chế độ điều khiển LED / Bơm:</label>
+        <select id="cfgMode">
+          <option value="MANUAL">Thủ công (MANUAL)</option>
+          <option value="AUTO">Tự động theo độ ẩm đất (AUTO)</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="cfgSoilMin">Ngưỡng bật tự động khi độ ẩm đất dưới (%):</label>
+        <input type="number" id="cfgSoilMin" value="30" min="0" max="100" />
+      </div>
+      <div class="form-group">
+        <label for="cfgTempMax">Ngưỡng cảnh báo nhiệt độ cao (°C):</label>
+        <input type="number" id="cfgTempMax" value="35" step="0.5" />
+      </div>
+      <button class="btn btn-primary" onclick="saveConfig()">Lưu & Đồng bộ tới ESP32</button>
+      <p id="cfgMsg" class="sub" style="margin-top:10px;"></p>
+    </div>
+  </section>
+
+  <!-- TAB 3: THỐNG KÊ -->
+  <section id="stats" class="tab">
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+        <h3 style="margin:0;">Biểu đồ biến thiên (Lưu tạm trình duyệt)</h3>
+        <button class="btn btn-ghost" onclick="clearHistory()">Xóa lịch sử tạm</button>
+      </div>
+      <div class="stats-row">
+        <div class="stat-pill">Nhiệt độ Max: <strong id="maxTemp">--</strong> °C</div>
+        <div class="stat-pill">Nhiệt độ Min: <strong id="minTemp">--</strong> °C</div>
+        <div class="stat-pill">Nhiệt độ TB: <strong id="avgTemp">--</strong> °C</div>
+        <div class="stat-pill">Độ ẩm TB: <strong id="avgSoil">--</strong> %</div>
+      </div>
+      <canvas id="sensorChart" height="110"></canvas>
+    </div>
+  </section>
+</main>
+
+<script>
+  // ===== 1. CẤU HÌNH TOPIC (Phải khớp với ESP32) =====
+  const PREFIX = "iot_nhom3";
+  const TOPIC_SENSOR     = `${PREFIX}/sensor`;
+  const TOPIC_STATUS_LED = `${PREFIX}/status/led`;
+  const TOPIC_ONLINE     = `${PREFIX}/status/online`;
+  const TOPIC_CMD_LED    = `${PREFIX}/cmd/led`;
+  const TOPIC_CONFIG     = `${PREFIX}/config`;
+
+  let currentConfig = { mode: "MANUAL", soilMin: 30, tempMax: 35 };
+  let historyData = [];
+
+  // Nạp lịch sử tạm từ localStorage (giữ biểu đồ khi bấm F5)
+  try {
+    historyData = JSON.parse(localStorage.getItem("iot_nhom3_history") || "[]");
+  } catch (e) { historyData = []; }
+
+  // ===== 2. KHỞI TẠO BIỂU ĐỒ CHART.JS =====
+  const ctx = document.getElementById("sensorChart").getContext("2d");
+  const chart = new Chart(ctx, {
+    type: "line",
+    data: {
+      labels: [],
+      datasets: [
+        { label: "Nhiệt độ (°C)", data: [], borderColor: "#ef4444", tension: 0.3 },
+        { label: "Độ ẩm đất (%)", data: [], borderColor: "#3b82f6", tension: 0.3 }
+      ]
+    },
+    options: { responsive: true, animation: false }
+  });
+
+  function updateStatsUI() {
+    chart.data.labels = historyData.map(item => item.time);
+    chart.data.datasets[0].data = historyData.map(item => item.temp);
+    chart.data.datasets[1].data = historyData.map(item => item.soil);
+    chart.update();
+
+    if (historyData.length === 0) {
+      ["maxTemp", "minTemp", "avgTemp", "avgSoil"].forEach(id => document.getElementById(id).textContent = "--");
+      return;
+    }
+    const temps = historyData.map(i => i.temp);
+    const soils = historyData.map(i => i.soil);
+    document.getElementById("maxTemp").textContent = Math.max(...temps).toFixed(1);
+    document.getElementById("minTemp").textContent = Math.min(...temps).toFixed(1);
+    document.getElementById("avgTemp").textContent = (temps.reduce((a, b) => a + b, 0) / temps.length).toFixed(1);
+    document.getElementById("avgSoil").textContent = (soils.reduce((a, b) => a + b, 0) / soils.length).toFixed(0);
+  }
+  updateStatsUI();
+
+  function addLog(text) {
+    const box = document.getElementById("logBox");
+    const now = new Date().toLocaleTimeString("vi-VN");
+    if (box.textContent.startsWith("Đang chờ")) box.innerHTML = "";
+    box.innerHTML = `[${now}] ${text}<br>` + box.innerHTML;
+  }
+
+  // ===== 3. KẾT NỐI EMQX BROKER QUA SECURE WEBSOCKET (WSS) =====
+  const clientId = "web_nhom3_" + Math.random().toString(16).substring(2, 8);
+  const client = mqtt.connect("wss://broker.emqx.io:8084/mqtt", { clientId });
+
+  client.on("connect", () => {
+    const b = document.getElementById("brokerBadge");
+    b.textContent = "Broker: Đã kết nối";
+    b.className = "badge ok";
+    addLog("Đã kết nối EMQX Broker qua WSS (cổng 8084).");
+
+    client.subscribe([TOPIC_SENSOR, TOPIC_STATUS_LED, TOPIC_ONLINE, TOPIC_CONFIG]);
+  });
+
+  client.on("close", () => {
+    const b = document.getElementById("brokerBadge");
+    b.textContent = "Broker: Mất kết nối";
+    b.className = "badge err";
+  });
+
+  // ===== 4. NHẬN DỮ LIỆU PUSH / BROADCAST TỪ BROKER =====
+  client.on("message", (topic, message) => {
+    const payload = message.toString();
+
+    if (topic === TOPIC_ONLINE) {
+      const esp = document.getElementById("espBadge");
+      const isOnline = payload === "online";
+      esp.textContent = isOnline ? "ESP32: Online" : "ESP32: Offline";
+      esp.className = isOnline ? "badge ok" : "badge err";
+      addLog("Trạng thái mạch ESP32: " + payload.toUpperCase());
+    }
+
+    else if (topic === TOPIC_STATUS_LED) {
+      const isOn = payload === "1";
+      const ledEl = document.getElementById("ledText");
+      ledEl.textContent = isOn ? "ĐANG BẬT" : "ĐANG TẮT";
+      ledEl.style.color = isOn ? "#16a34a" : "#64748b";
+      addLog("Đồng bộ trạng thái LED: " + (isOn ? "BẬT" : "TẮT"));
+    }
+
+    else if (topic === TOPIC_CONFIG) {
+      const parts = payload.split(",");
+      if (parts.length === 3) {
+        currentConfig = { mode: parts[0], soilMin: Number(parts[1]), tempMax: Number(parts[2]) };
+        document.getElementById("cfgMode").value = currentConfig.mode;
+        document.getElementById("cfgSoilMin").value = currentConfig.soilMin;
+        document.getElementById("cfgTempMax").value = currentConfig.tempMax;
+        document.getElementById("modeNote").textContent =
+          currentConfig.mode === "AUTO"
+            ? `Chế độ: Tự động (Bật khi ẩm < ${currentConfig.soilMin}%)`
+            : "Chế độ: Thủ công (MANUAL)";
+        addLog(`Đồng bộ thiết lập: ${currentConfig.mode}, ẨmMin=${currentConfig.soilMin}%, NhiệtMax=${currentConfig.tempMax}°C`);
+      }
+    }
+
+    else if (topic === TOPIC_SENSOR) {
+      try {
+        const data = JSON.parse(payload);
+        document.getElementById("tempVal").textContent = data.temp;
+        document.getElementById("soilVal").textContent = data.soil;
+
+        // Cảnh báo vượt ngưỡng nhiệt độ
+        const tempCard = document.getElementById("tempCard");
+        const tempWarn = document.getElementById("tempWarn");
+        if (data.temp >= currentConfig.tempMax) {
+          tempCard.classList.add("alert");
+          tempWarn.textContent = `CẢNH BÁO: Vượt ngưỡng ${currentConfig.tempMax}°C!`;
+        } else {
+          tempCard.classList.remove("alert");
+          tempWarn.textContent = "Trạng thái: Bình thường";
+        }
+
+        // Lưu vào mảng thống kê (tối đa 30 điểm gần nhất)
+        const timeStr = new Date().toLocaleTimeString("vi-VN");
+        historyData.push({ time: timeStr, temp: Number(data.temp), soil: Number(data.soil) });
+        if (historyData.length > 30) historyData.shift();
+        localStorage.setItem("iot_nhom3_history", JSON.stringify(historyData));
+        updateStatsUI();
+
+        addLog(`Nhận dữ liệu mới -> Nhiệt độ: ${data.temp}°C | Độ ẩm đất: ${data.soil}%`);
+      } catch (e) {}
+    }
+  });
+
+  // ===== 5. GỬI LỆNH & CẤU HÌNH TỪ GIAO DIỆN =====
+  function sendLedCmd(val) {
+    client.publish(TOPIC_CMD_LED, val);
+  }
+
+  function saveConfig() {
+    const mode = document.getElementById("cfgMode").value;
+    const soilMin = document.getElementById("cfgSoilMin").value;
+    const tempMax = document.getElementById("cfgTempMax").value;
+    const payload = `${mode},${soilMin},${tempMax}`;
+
+    // Gửi kèm retain: true để Broker giữ cấu hình khi chưa có Database
+    client.publish(TOPIC_CONFIG, payload, { retain: true });
+    document.getElementById("cfgMsg").textContent = "Đã gửi và đồng bộ thiết lập lên Broker!";
+  }
+
+  function clearHistory() {
+    historyData = [];
+    localStorage.removeItem("iot_nhom3_history");
+    updateStatsUI();
+  }
+
+  function openTab(id, btn) {
+    document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+    document.querySelectorAll("nav button").forEach(b => b.classList.remove("active"));
+    document.getElementById(id).classList.add("active");
+    btn.classList.add("active");
+  }
+</script>
+</body>
+</html>
