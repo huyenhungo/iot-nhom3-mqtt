@@ -144,6 +144,7 @@
   const TOPIC_ONLINE     = `${PREFIX}/status/online`;
   const TOPIC_CMD_LED    = `${PREFIX}/cmd/led`;
   const TOPIC_CONFIG     = `${PREFIX}/config`;
+  const TOPIC_CMD_SYNC   = `${PREFIX}/cmd/sync`;
 
   let currentConfig = { mode: "MANUAL", soilMin: 30, tempMax: 35 };
   let historyData = [];
@@ -193,6 +194,12 @@
     box.innerHTML = `[${now}] ${text}<br>` + box.innerHTML;
   }
 
+  function setEspStatus(isOnline) {
+    const esp = document.getElementById("espBadge");
+    esp.textContent = isOnline ? "ESP32: Online" : "ESP32: Offline";
+    esp.className = isOnline ? "badge ok" : "badge err";
+  }
+
   // ===== 3. KẾT NỐI EMQX BROKER QUA SECURE WEBSOCKET (WSS) =====
   const clientId = "web_nhom3_" + Math.random().toString(16).substring(2, 8);
   const client = mqtt.connect("wss://broker.emqx.io:8084/mqtt", { clientId });
@@ -203,7 +210,9 @@
     b.className = "badge ok";
     addLog("Đã kết nối EMQX Broker qua WSS (cổng 8084).");
 
-    client.subscribe([TOPIC_SENSOR, TOPIC_STATUS_LED, TOPIC_ONLINE, TOPIC_CONFIG]);
+    client.subscribe([TOPIC_SENSOR, TOPIC_STATUS_LED, TOPIC_ONLINE, TOPIC_CONFIG], () => {
+      client.publish(TOPIC_CMD_SYNC, "1");
+    });
   });
 
   client.on("close", () => {
@@ -213,18 +222,16 @@
   });
 
   // ===== 4. NHẬN DỮ LIỆU PUSH / BROADCAST TỪ BROKER =====
-  client.on("message", (topic, message) => {
+  client.on("message", (topic, message, packet) => {
     const payload = message.toString();
 
     if (topic === TOPIC_ONLINE) {
-      const esp = document.getElementById("espBadge");
-      const isOnline = payload === "online";
-      esp.textContent = isOnline ? "ESP32: Online" : "ESP32: Offline";
-      esp.className = isOnline ? "badge ok" : "badge err";
+      setEspStatus(payload === "online");
       addLog("Trạng thái mạch ESP32: " + payload.toUpperCase());
     }
 
     else if (topic === TOPIC_STATUS_LED) {
+      if (!packet.retain) setEspStatus(true);
       const isOn = payload === "1";
       const ledEl = document.getElementById("ledText");
       ledEl.textContent = isOn ? "ĐANG BẬT" : "ĐANG TẮT";
@@ -248,6 +255,7 @@
     }
 
     else if (topic === TOPIC_SENSOR) {
+      if (!packet.retain) setEspStatus(true);
       try {
         const data = JSON.parse(payload);
         document.getElementById("tempVal").textContent = data.temp;
@@ -300,10 +308,4 @@
 
   function openTab(id, btn) {
     document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
-    document.querySelectorAll("nav button").forEach(b => b.classList.remove("active"));
-    document.getElementById(id).classList.add("active");
-    btn.classList.add("active");
-  }
-</script>
-</body>
-</html>
+    document.querySelectorAll("nav button").forEach(b =>
